@@ -47,7 +47,6 @@ impl Preset {
             columns: 4,
             panels: vec![
                 vec![PanelId::Cpu, PanelId::Memory, PanelId::Disk, PanelId::Net],
-                vec![PanelId::Proc],
             ],
         }
     }
@@ -58,7 +57,6 @@ impl Preset {
             columns: 2,
             panels: vec![
                 vec![PanelId::Cpu, PanelId::Memory],
-                vec![PanelId::Proc],
             ],
         }
     }
@@ -69,7 +67,6 @@ impl Preset {
             columns: 4,
             panels: vec![
                 vec![PanelId::Cpu, PanelId::Memory, PanelId::Disk, PanelId::Net],
-                vec![PanelId::Proc],
                 vec![PanelId::Gpu],
             ],
         }
@@ -370,7 +367,6 @@ impl App {
 
         app.refresh();
         app
-    }
     }
 
     fn collect_disk_info(disks: &Disks) -> Vec<DiskInfo> {
@@ -841,9 +837,13 @@ impl App {
                                 self.set_theme(themes[next].clone());
                             }
                             KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('3')
-                            | KeyCode::Char('4') | KeyCode::Char('5') | KeyCode::Char('6') => {
-                                if let Some(idx) = crate::widgets::char_to_index(key.code.to_string().chars().next().unwrap()) {
-                                    let themes = crate::theme::Theme::all();
+                            | KeyCode::Char('4') | KeyCode::Char('5') | KeyCode::Char('6')
+                            | KeyCode::Char('7') => {
+                                let themes = crate::theme::Theme::all();
+                                if let Some(idx) = crate::widgets::char_to_index(
+                                    key.code.to_string().chars().next().unwrap(),
+                                    themes.len(),
+                                ) {
                                     if idx < themes.len() {
                                         self.set_theme(themes[idx].clone());
                                     }

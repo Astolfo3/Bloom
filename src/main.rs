@@ -43,7 +43,7 @@ use crate::theme::{Theme, ThemeConfig};
 #[derive(Parser, Debug)]
 #[command(name = "bloom", version = "1.0.0", about = "🌸 pastel-pink system monitor")]
 struct Cli {
-    #[arg(short, long, default_value = "pink", help = "Theme: pink, lavender, mint, sunset, cyber, monochrome")]
+    #[arg(short, long, default_value = "terminal", help = "Theme: terminal, pink, lavender, mint, sunset, cyber, monochrome")]
     theme: String,
 
     #[arg(short, long, help = "Path to config file")]

@@ -29,6 +29,15 @@ pub fn square_set() -> border::Set {
     }
 }
 
+/// Only set background if it's an explicit color (not Reset/transparent)
+pub fn style_bg(style: Style, color: Color) -> Style {
+    if color == Color::Reset {
+        style
+    } else {
+        style.bg(color)
+    }
+}
+
 /// Create a box with theme color, title, and rounded corners
 pub fn themed_box<'a>(title: &str, theme: &Theme, box_type: &str) -> Block<'a> {
     let fg = theme.box_color(box_type);
@@ -36,7 +45,7 @@ pub fn themed_box<'a>(title: &str, theme: &Theme, box_type: &str) -> Block<'a> {
         .title(Line::from(format!(" {} ", title)).style(Style::new().fg(theme.title).add_modifier(Modifier::BOLD)))
         .border_set(rounded_set())
         .border_style(Style::new().fg(fg))
-        .style(Style::new().bg(theme.bg))
+        .style(style_bg(Style::new(), theme.bg))
 }
 
 /// Create a box with TWO titles (like btop's CPU box with clock)
@@ -51,7 +60,7 @@ pub fn themed_box_dual<'a>(title: &str, title2: &str, theme: &Theme, box_type: &
         )
         .border_set(rounded_set())
         .border_style(Style::new().fg(fg))
-        .style(Style::new().bg(theme.bg))
+        .style(style_bg(Style::new(), theme.bg))
 }
 
 // ─── History Buffer ────────────────────────────────────────────────────────
@@ -246,10 +255,10 @@ pub fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// Parse a usize from char key (for 1-6 theme shortcuts)
-pub fn char_to_index(c: char) -> Option<usize> {
+/// Parse a usize from char key (for 1-7 theme shortcuts)
+pub fn char_to_index(c: char, max: usize) -> Option<usize> {
     let n = c as u8;
-    if n >= b'1' && n <= b'6' {
+    if n >= b'1' && (n - b'1') as usize <= max.saturating_sub(1) {
         Some((n - b'1') as usize)
     } else {
         None

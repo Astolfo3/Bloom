@@ -1,7 +1,7 @@
 // theme.rs 🌸 — bloom's theme system
 // inspired by btop's .theme format, but make it cute :3
 
-use ratatui::style::Color;
+use ratatui::style::{Color, Style};
 use serde::Deserialize;
 
 /// A complete theme for bloom — maps closely to btop's theme keys
@@ -48,6 +48,7 @@ pub struct Theme {
 impl Theme {
     pub fn all() -> Vec<Self> {
         vec![
+            Self::terminal(),
             Self::pink(),
             Self::lavender(),
             Self::mint(),
@@ -74,6 +75,24 @@ impl Theme {
         }
     }
 
+    /// Apply background color only if it's not Reset (preserves terminal transparency)
+    pub fn apply_bg(&self, style: Style) -> Style {
+        if self.bg == Color::Reset {
+            style
+        } else {
+            style.bg(self.bg)
+        }
+    }
+
+    /// Apply a custom background color only if it's not Reset
+    pub fn apply_custom_bg(&self, style: Style, color: Color) -> Style {
+        if color == Color::Reset {
+            style
+        } else {
+            style.bg(color)
+        }
+    }
+
     pub fn graph_color(&self, name: &str) -> Color {
         match name {
             "cpu" => self.graph_cpu,
@@ -82,6 +101,45 @@ impl Theme {
             "disk" | "disks" => self.graph_disk,
             "gpu" => self.graph_gpu,
             _ => self.main_fg,
+        }
+    }
+
+    // ─── Terminal (use terminal defaults + opacity/transparency) ───────
+    // Uses Color::Reset for backgrounds so terminal transparency shows through.
+    // Foregrounds use Reset too, inheriting your terminal's colorscheme.
+    // Subtle ANSI shades add just enough structure for readability.
+    pub fn terminal() -> Self {
+        Self {
+            name: "terminal",
+            bg: Color::Reset,
+            main_bg: Color::Reset,
+            main_fg: Color::Reset,
+            title: Color::Reset,
+            hi_fg: Color::Reset,
+            selected_bg: Color::DarkGray,
+            selected_fg: Color::Reset,
+            inactive_fg: Color::Gray,
+            cpu_box: Color::Reset,
+            mem_box: Color::Reset,
+            net_box: Color::Reset,
+            disk_box: Color::Reset,
+            proc_box: Color::Reset,
+            gpu_box: Color::Reset,
+            batt_box: Color::Reset,
+            graph_cpu: Color::Reset,
+            graph_mem: Color::Reset,
+            graph_net: Color::Reset,
+            graph_disk: Color::Reset,
+            graph_gpu: Color::Reset,
+            meter_cpu: Color::Reset,
+            meter_mem: Color::Reset,
+            meter_gpu: Color::Reset,
+            proc_pause_bg: Color::DarkGray,
+            proc_banner_fg: Color::Reset,
+            followed_bg: Color::DarkGray,
+            followed_fg: Color::Reset,
+            temp: Color::Reset,
+            clock: Color::Reset,
         }
     }
 
@@ -277,7 +335,7 @@ pub struct ThemeConfig {
 
 impl Default for ThemeConfig {
     fn default() -> Self {
-        Self { theme: Some("pink".to_string()), color_theme: None }
+        Self { theme: Some("terminal".to_string()), color_theme: None }
     }
 }
 
@@ -286,7 +344,7 @@ impl ThemeConfig {
         self.color_theme
             .as_deref()
             .or(self.theme.as_deref())
-            .unwrap_or("pink")
+            .unwrap_or("terminal")
             .to_string()
     }
 }

@@ -82,7 +82,11 @@ fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
     let content = Rect { y: content_y, height: content_h, ..area };
 
     // ── Responsive layout ───────────────────────────────────────────────
-    let panel_rows = app.preset.panels.len();
+    // Filter out rows that only contain Proc (rendered separately as the full table)
+    let real_panels: Vec<&Vec<PanelId>> = app.preset.panels.iter()
+        .filter(|row| row.iter().any(|p| *p != PanelId::Proc))
+        .collect();
+    let panel_rows = real_panels.len();
     let total_panel_rows = panel_rows as u16;
 
     // Minimum height per panel row
@@ -117,7 +121,7 @@ fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
         }
     } else {
         // Very small terminal — just show process list
-        constraints.push(Constraint::Min(min_proc_h));
+        constraints.push(Constraint::Fill(1));
     }
 
     let chunks = Layout::default()
@@ -137,17 +141,22 @@ fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 
     // ── Render panel rows ───────────────────────────────────────────────
-    for (row_idx, row) in app.preset.panels.iter().enumerate() {
+    for (row_idx, row) in real_panels.iter().enumerate() {
         if row_idx >= chunks.len().saturating_sub(1) {
             break;
         }
-        let n = row.len().max(1);
+        // Filter out Proc from mixed rows (shouldn't happen, but be safe)
+        let real_panels_in_row: Vec<&PanelId> = row.iter().filter(|p| **p != PanelId::Proc).collect();
+        if real_panels_in_row.is_empty() {
+            continue;
+        }
+        let n = real_panels_in_row.len().max(1);
         let col_chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints(vec![Constraint::Ratio(1, n as u32); n])
             .split(chunks[row_idx]);
 
-        for (col_idx, panel) in row.iter().enumerate() {
+        for (col_idx, panel) in real_panels_in_row.iter().enumerate() {
             if col_idx >= col_chunks.len() {
                 break;
             }
@@ -163,12 +172,12 @@ fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
                 PanelId::Gpu => render_gpu_box(frame, panel_area, app),
                 PanelId::Batt => render_batt_box(frame, panel_area, app),
                 PanelId::Temp => render_temp_box(frame, panel_area, app),
-                PanelId::Proc => {} // handled as a full row below
+                PanelId::Proc => unreachable!(), // filtered out above
             }
 
             // Store panel rect for potential click handling
             app.layout_info.panel_rects.push(crate::app::PanelRect {
-                id: *panel,
+                id: **panel,
                 rect: panel_area,
             });
         }
@@ -186,10 +195,13 @@ fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn render_bg(frame: &mut Frame, area: Rect, theme: &Theme) {
-    frame.render_widget(
-        Block::default().style(Style::new().bg(theme.bg)),
-        area,
-    );
+    // Only paint a background if it's an explicit color (not Reset/transparent)
+    if theme.bg != Color::Reset {
+        frame.render_widget(
+            Block::default().style(Style::new().bg(theme.bg)),
+            area,
+        );
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -280,7 +292,7 @@ fn render_search_bar(frame: &mut Frame, area: Rect, app: &App) {
 
 fn render_dialog(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let (msg, extra) = match &app.mode {
+    let (msg, extra): (String, String) = match &app.mode {
         AppMode::ConfirmKill(pid) => (format!(" Kill PID {}? ", pid), " [y]es / [n]o ".into()),
         AppMode::ConfirmSignal(pid, sig) => (format!(" Send {:?} to PID {}? ", sig, pid), " [y]es / [n]o ".into()),
         AppMode::SignalMenu(pid) => (format!(" Signal PID {}? ", pid), " 1:TERM 2:KILL 3:HUP 4:INT 5:QUIT 6:STOP 7:CONT 8:USR1 9:USR2 ".into()),
@@ -825,32 +837,30 @@ fn render_bottom_bar(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let uptime = widgets::format_uptime(app.boot_info.uptime_secs);
 
+    // Core keybinds only — rest are in the [m] menu
     let keys = [
-        ("q", "quit"), ("↑↓", "sel"), ("s", "sort"), ("/", "search"),
-        ("x", "kill"), ("S", "signal"), ("v", "detail"), ("w", "tree"),
-        ("f", "follow"), ("p", "pause"), ("m", "menu"), ("t", "theme"),
-        ("Tab", "pst"),
+        ("q", "quit"), ("↑↓", "sel"), ("s", "sort"), ("/", "find"),
+        ("x", "kill"), ("v", "info"), ("m", "menu"),
     ];
 
     let mut spans = vec![
         Span::styled(format!(" {} ", uptime), Style::new().fg(theme.inactive_fg)),
-        Span::styled("│", Style::new().fg(theme.inactive_fg)),
+        Span::styled("│ ", Style::new().fg(theme.inactive_fg)),
     ];
 
-    let mut line_len = uptime.len() as u16 + 2;
+    let mut used = (uptime.len() + 4) as u16;
     for (key, desc) in &keys {
-        let seg_len = key.len() as u16 + desc.len() as u16 + 2;
-        if line_len + seg_len > area.width {
+        let seg = format!("{}:{} ", key, desc);
+        if used + seg.len() as u16 > area.width {
             break;
         }
-        spans.push(Span::styled(format!(" {} ", key), Style::new().fg(theme.title).add_modifier(Modifier::BOLD)));
-        spans.push(Span::styled(format!("{} ", desc), Style::new().fg(theme.inactive_fg)));
-        spans.push(Span::styled("│", Style::new().fg(theme.inactive_fg)));
-        line_len += seg_len + 1;
+        spans.push(Span::styled(format!("{}", key), Style::new().fg(theme.title).add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled(format!(":{} ", desc), Style::new().fg(theme.inactive_fg)));
+        used += seg.len() as u16;
     }
 
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.bg)),
+        Paragraph::new(Line::from(spans)).style(theme.apply_bg(Style::new())),
         area,
     );
 }
