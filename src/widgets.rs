@@ -183,6 +183,29 @@ pub fn auto_max(data: &[u64], current_max: u64) -> u64 {
     data_max.max(current_max)
 }
 
+// ─── Scrollbar ─────────────────────────────────────────────────────────────
+
+/// Generate a vertical scrollbar as a Vec of Spans
+pub fn scrollbar(pos: usize, total: usize, height: usize, fg: Color, bg: Color) -> Vec<ratatui::text::Span<'static>> {
+    if total <= height {
+        return Vec::new();
+    }
+    let mut spans = Vec::with_capacity(height);
+    let thumb_pos = if total > height {
+        (pos * (height - 1) / (total - 1)).min(height - 1)
+    } else {
+        0
+    };
+    for i in 0..height {
+        if i == thumb_pos {
+            spans.push(ratatui::text::Span::styled("▐", ratatui::style::Style::new().fg(fg)));
+        } else {
+            spans.push(ratatui::text::Span::styled("│", ratatui::style::Style::new().fg(bg)));
+        }
+    }
+    spans
+}
+
 // ─── Clock / Time string ──────────────────────────────────────────────────
 
 pub fn format_uptime(secs: u64) -> String {

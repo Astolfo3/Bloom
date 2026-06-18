@@ -116,7 +116,7 @@ fn main() -> Result<()> {
         app.handle_events()?;
         app.refresh();
 
-        terminal.draw(|f| ui::render(f, &app))?;
+        terminal.draw(|f| ui::render(f, &mut app))?;
         app.frame_count = app.frame_count.wrapping_add(1);
 
         // ~16 FPS refresh rate

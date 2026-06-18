@@ -5,95 +5,118 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Cell, Clear, Gauge, Paragraph, Row, Sparkline, Table, TableState,
+    Block, Cell, Clear, Gauge, Paragraph, Row, Table, TableState,
 };
 use ratatui::Frame;
 
-use crate::app::{App, AppMode, PanelId, ProcMode, ProcessInfo};
+use crate::app::{App, AppMode, PanelId, ProcMode};
 use crate::theme::Theme;
 use crate::widgets;
 
-// ─── Public: data the event handler needs to map mouse coords ─────────────
-#[derive(Debug, Default)]
-pub struct LayoutInfo {
-    pub proc_table_y: u16,   // screen y where process table starts
-    pub proc_table_rows: usize,
-}
-
-thread_local! {
-    pub static LAYOUT_INFO: std::cell::RefCell<LayoutInfo> = std::cell::RefCell::new(LayoutInfo::default());
-}
-
 // ─── Master Render ─────────────────────────────────────────────────────────
 
-pub fn render(frame: &mut Frame, app: &App) {
+pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
 
-    // Overlay modes: skip normal layout
-    if matches!(app.mode, AppMode::Menu) {
-        render_menu(frame, area, app);
-        return;
-    }
-    if let AppMode::ProcessDetail(pid) = &app.mode {
-        render_process_detail(frame, area, app, *pid);
-        return;
-    }
-
-    let h = area.height;
-    let w = area.width;
-
     // ── Minimal terminal guard ───────────────────────────────────────────
-    if h < 8 || w < 40 {
+    if area.height < 8 || area.width < 40 {
         let msg = Paragraph::new("🌸 terminal too small! resize me :3")
             .style(Style::new().fg(app.theme.hi_fg).bg(app.theme.bg))
             .centered();
         frame.render_widget(msg, area);
+
+        // Reset layout info
+        app.layout_info = Default::default();
         return;
     }
+
+    // ── Overlay modes ──────────────────────────────────────────────────
+    if matches!(app.mode, AppMode::Menu) {
+        render_bg(frame, area, &app.theme);
+        render_menu(frame, area, app);
+        app.layout_info = Default::default();
+        return;
+    }
+    if let AppMode::Searching = &app.mode {
+        // Draw normal UI underneath, then overlay search bar
+    }
+    if let AppMode::ProcessDetail(_) = &app.mode {
+        render_bg(frame, area, &app.theme);
+        render_main(frame, area, app);
+        render_process_detail(frame, area, app);
+        app.layout_info = Default::default();
+        return;
+    }
+    if matches!(app.mode, AppMode::ConfirmKill(_) | AppMode::ConfirmSignal(_, _) | AppMode::SignalMenu(_)) {
+        render_bg(frame, area, &app.theme);
+        render_main(frame, area, app);
+        render_dialog(frame, area, app);
+        app.layout_info = Default::default();
+        return;
+    }
+
+    render_main(frame, area, app);
+
+    // If searching, overlay the search bar
+    if let AppMode::Searching = &app.mode {
+        render_search_bar(frame, area, app);
+    }
+}
+
+// ─── Main UI (header + panels + proc + bottom bar) ────────────────────────
+
+fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
+    let theme = &app.theme;
+    let h = area.height;
+    let w = area.width;
+
+    // ── Background fill ─────────────────────────────────────────────────
+    render_bg(frame, area, theme);
 
     // ── Header (1 line) ─────────────────────────────────────────────────
     render_header(frame, Rect { height: 1, ..area }, app);
 
     // ── Content area (header + bottom bar = 2 lines reserved) ───────────
-    let content = Rect { y: 1, height: h.saturating_sub(2), ..area };
+    let content_y = 1u16;
+    let content_h = h.saturating_sub(2);
+    let content = Rect { y: content_y, height: content_h, ..area };
 
-    // ── Responsive layout: panels get proportional space, proc fills rest ─
+    // ── Responsive layout ───────────────────────────────────────────────
     let panel_rows = app.preset.panels.len();
     let total_panel_rows = panel_rows as u16;
 
-    // Minimum height per panel row (border + gauge + sparkline)
-    let min_panel_row_h = 6u16;
-    let max_panel_row_h = 14u16.min(content.height / (total_panel_rows + 1).max(1));
+    // Minimum height per panel row
+    let min_panel_row_h = 5u16;
+    let max_panel_row_h = 12u16.min(content.height / (total_panel_rows + 1).max(1));
 
     // Process table minimum
-    let min_proc_h = 6u16;
-
-    // Let the process table take ~60% of space on big screens, ~40% on small
-    let ideal_proc_h = (content.height * 3 / 5).max(min_proc_h);
-    let ideal_panels_total = content.height.saturating_sub(ideal_proc_h);
+    let min_proc_h = 5u16;
 
     // Build constraints
-    let mut constraints: Vec<Constraint> = Vec::new();
     let mut panel_total_h = 0u16;
+    let mut constraints: Vec<Constraint> = Vec::new();
 
-    if total_panel_rows > 0 && ideal_panels_total >= min_panel_row_h * total_panel_rows {
-        // Enough space — panels get proportional share, proc gets the rest
-        let per_panel = (ideal_panels_total / total_panel_rows)
-            .clamp(min_panel_row_h, max_panel_row_h);
-        for _ in 0..total_panel_rows {
-            constraints.push(Constraint::Length(per_panel));
-            panel_total_h += per_panel;
+    if total_panel_rows > 0 && total_panel_rows * min_panel_row_h < content.height {
+        let ideal_proc_h = (content.height * 2 / 5).max(min_proc_h);
+        let ideal_panels = content.height.saturating_sub(ideal_proc_h);
+
+        if total_panel_rows > 0 && ideal_panels >= total_panel_rows * min_panel_row_h {
+            let per_panel = (ideal_panels / total_panel_rows).clamp(min_panel_row_h, max_panel_row_h);
+            for _ in 0..total_panel_rows {
+                constraints.push(Constraint::Length(per_panel));
+                panel_total_h += per_panel;
+            }
+            constraints.push(Constraint::Min(min_proc_h));
+        } else {
+            for _ in 0..total_panel_rows {
+                constraints.push(Constraint::Length(min_panel_row_h));
+                panel_total_h += min_panel_row_h;
+            }
+            let remaining = content.height.saturating_sub(panel_total_h).max(min_proc_h);
+            constraints.push(Constraint::Length(remaining));
         }
-        // Proc gets everything remaining
-        constraints.push(Constraint::Min(min_proc_h));
-    } else if total_panel_rows > 0 {
-        // Tight space — panels minimum, rest to proc
-        for _ in 0..total_panel_rows {
-            constraints.push(Constraint::Length(min_panel_row_h));
-            panel_total_h += min_panel_row_h;
-        }
-        constraints.push(Constraint::Min(min_proc_h));
     } else {
+        // Very small terminal — just show process list
         constraints.push(Constraint::Min(min_proc_h));
     }
 
@@ -102,22 +125,16 @@ pub fn render(frame: &mut Frame, app: &App) {
         .constraints(constraints)
         .split(content);
 
-    // Track proc table Y for mouse clicking
     let proc_chunk_idx = panel_rows.min(chunks.len().saturating_sub(1));
-    let proc_y = if proc_chunk_idx < chunks.len() {
-        chunks[proc_chunk_idx].y
-    } else {
-        content.y + panel_total_h
-    };
 
-    LAYOUT_INFO.with(|li| {
-        let mut li = li.borrow_mut();
-        li.proc_table_y = proc_y;
-        li.proc_table_rows = match app.proc_mode {
+    // Store layout info for mouse hit-testing
+    if proc_chunk_idx < chunks.len() {
+        app.layout_info.proc_table_y = chunks[proc_chunk_idx].y;
+        app.layout_info.proc_table_rows = match app.proc_mode {
             ProcMode::List => app.processes.len(),
             ProcMode::Tree => app.proc_tree.len(),
         };
-    });
+    }
 
     // ── Render panel rows ───────────────────────────────────────────────
     for (row_idx, row) in app.preset.panels.iter().enumerate() {
@@ -134,21 +151,26 @@ pub fn render(frame: &mut Frame, app: &App) {
             if col_idx >= col_chunks.len() {
                 break;
             }
-            let area = col_chunks[col_idx];
-            // Skip tiny panels
-            if area.width < 14 || area.height < 4 {
+            let panel_area = col_chunks[col_idx];
+            if panel_area.width < 14 || panel_area.height < 4 {
                 continue;
             }
             match panel {
-                PanelId::Cpu => render_cpu_box(frame, area, app),
-                PanelId::Memory => render_mem_box(frame, area, app),
-                PanelId::Disk => render_disk_box(frame, area, app),
-                PanelId::Net => render_net_box(frame, area, app),
-                PanelId::Gpu => render_gpu_box(frame, area, app),
-                PanelId::Batt => render_batt_box(frame, area, app),
-                PanelId::Temp => render_temp_box(frame, area, app),
-                PanelId::Proc => {} // handled separately
+                PanelId::Cpu => render_cpu_box(frame, panel_area, app),
+                PanelId::Memory => render_mem_box(frame, panel_area, app),
+                PanelId::Disk => render_disk_box(frame, panel_area, app),
+                PanelId::Net => render_net_box(frame, panel_area, app),
+                PanelId::Gpu => render_gpu_box(frame, panel_area, app),
+                PanelId::Batt => render_batt_box(frame, panel_area, app),
+                PanelId::Temp => render_temp_box(frame, panel_area, app),
+                PanelId::Proc => {} // handled as a full row below
             }
+
+            // Store panel rect for potential click handling
+            app.layout_info.panel_rects.push(crate::app::PanelRect {
+                id: *panel,
+                rect: panel_area,
+            });
         }
     }
 
@@ -159,6 +181,15 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     // ── Bottom bar (1 line) ─────────────────────────────────────────────
     render_bottom_bar(frame, Rect { y: h.saturating_sub(1), height: 1, ..area }, app);
+
+
+}
+
+fn render_bg(frame: &mut Frame, area: Rect, theme: &Theme) {
+    frame.render_widget(
+        Block::default().style(Style::new().bg(theme.bg)),
+        area,
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -176,33 +207,106 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         AppMode::Searching => format!(" 🔍 search: {}█", app.filter_text),
         AppMode::ConfirmKill(pid) => format!(" ⚠ kill {}? [y/n]", pid),
         AppMode::ConfirmSignal(pid, sig) => format!(" ⚠ send {:?} to {}? [y/n]", sig, pid),
-        AppMode::SignalMenu(_) => " 📡 signal: 1:TERM 2:KILL 3:HUP 4:INT 5:QUIT 6:STOP 7:CONT 8:USR1 9:USR2 ".into(),
-        AppMode::ProcessDetail(_) => " 🔍 detail ".into(),
-        AppMode::Menu => " 📋 menu ".into(),
+        AppMode::SignalMenu(_) => " 📡 signal: 1:TERM 2:KILL 3:HUP 4:INT 5:QUIT 6:STOP 7:CONT 8:USR1 9:USR2".into(),
+        AppMode::ProcessDetail(_) => " 🔍 detail".into(),
+        AppMode::Menu => " 📋 menu".into(),
         AppMode::Normal => {
             let mut s = String::new();
             if app.proc_paused { s.push_str(" ⏸"); }
             if app.follow_pid.is_some() { s.push_str(" 📎"); }
             if app.paused { s.push_str(" ❄"); }
-            if !app.filter_text.is_empty() { s.push_str(&format!(" 🔍{}", app.filter_text)); }
+            if !app.filter_text.is_empty() && app.proc_mode == ProcMode::List {
+                s.push_str(&format!(" 🔍\"{}\"", app.filter_text));
+            }
             s
         }
     };
 
     let center = format!(" {} bloom v1.0.0 {} ⋆｡°✩ {} ", sparkle, sparkle, app.theme.name);
 
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled(&mode_str, Style::new().fg(theme.hi_fg).add_modifier(Modifier::BOLD)),
-        Span::raw(" "),
-        Span::styled(&center, Style::new().fg(theme.title).add_modifier(Modifier::BOLD)),
-        Span::styled(
-            format!(" {} {}", app.boot_info.hostname, app.boot_info.os_name),
-            Style::new().fg(theme.inactive_fg),
-        ),
-    ]))
-    .style(Style::new().bg(theme.bg))
-    .centered();
+    // Build header spans — truncate if terminal is narrow
+    let header_line = if area.width < 60 {
+        Line::from(vec![
+            Span::styled(&mode_str, Style::new().fg(theme.hi_fg).add_modifier(Modifier::BOLD)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(&mode_str, Style::new().fg(theme.hi_fg).add_modifier(Modifier::BOLD)),
+            Span::raw(" "),
+            Span::styled(&center, Style::new().fg(theme.title).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!(" {} {}", app.boot_info.hostname, app.boot_info.os_name),
+                Style::new().fg(theme.inactive_fg),
+            ),
+        ])
+    };
+
+    let header = Paragraph::new(header_line)
+        .style(Style::new().bg(theme.bg))
+        .centered();
     frame.render_widget(header, area);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SEARCH BAR OVERLAY
+// ═══════════════════════════════════════════════════════════════════════════
+
+fn render_search_bar(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = &app.theme;
+    let prompt = format!(" 🔍 search: {}█", app.filter_text);
+    let prompt_len = prompt.len() as u16;
+    let pw = (prompt_len + 4).min(area.width);
+    let px = area.width.saturating_sub(pw) / 2;
+    let py = 1u16; // right below header
+
+    let popup = Rect { x: px, y: py, width: pw, height: 3 };
+    let block = Block::bordered()
+        .border_set(widgets::rounded_set())
+        .border_style(Style::new().fg(theme.hi_fg))
+        .style(Style::new().bg(theme.bg));
+    let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(&prompt, Style::new().fg(theme.main_fg))))
+            .style(Style::new().bg(theme.bg)),
+        inner,
+    );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// DIALOG (confirm kill/signal)
+// ═══════════════════════════════════════════════════════════════════════════
+
+fn render_dialog(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = &app.theme;
+    let (msg, extra) = match &app.mode {
+        AppMode::ConfirmKill(pid) => (format!(" Kill PID {}? ", pid), " [y]es / [n]o ".into()),
+        AppMode::ConfirmSignal(pid, sig) => (format!(" Send {:?} to PID {}? ", sig, pid), " [y]es / [n]o ".into()),
+        AppMode::SignalMenu(pid) => (format!(" Signal PID {}? ", pid), " 1:TERM 2:KILL 3:HUP 4:INT 5:QUIT 6:STOP 7:CONT 8:USR1 9:USR2 ".into()),
+        _ => return,
+    };
+
+    let pw = (msg.len() as u16 + extra.len() as u16 + 6).min(area.width).max(30);
+    let ph = 5u16.min(area.height).max(3);
+    let popup = Rect {
+        x: area.width.saturating_sub(pw) / 2,
+        y: area.height.saturating_sub(ph) / 2,
+        width: pw, height: ph,
+    };
+
+    let block = Block::bordered()
+        .border_set(widgets::rounded_set())
+        .border_style(Style::new().fg(theme.hi_fg))
+        .style(Style::new().bg(theme.bg));
+    let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    let lines = vec![
+        Line::from(Span::styled(&msg, Style::new().fg(theme.main_fg).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(&extra, Style::new().fg(theme.inactive_fg))),
+    ];
+    frame.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.bg)), inner);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -223,27 +327,28 @@ fn render_cpu_box(frame: &mut Frame, area: Rect, app: &App) {
     let ih = inner.height;
     if ih < 3 { return; }
 
-    // Gauge gets 2 lines + 1 spacer = 3 total from top
-    let gauge_h = 2u16.min(ih.saturating_sub(2));
+    let gauge_h = 1u16.min(ih.saturating_sub(2));
     let rem_h = ih.saturating_sub(gauge_h);
     let cores_h = (rem_h / 2).max(1);
     let graph_h = rem_h.saturating_sub(cores_h).max(1);
 
     let mut y = inner.y;
 
-    // CPU gauge
-    let gauge_area = Rect { y, height: gauge_h, ..inner };
-    let gauge = Gauge::default()
-        .gauge_style(Style::new().fg(theme.graph_cpu).bg(theme.bg))
-        .percent(app.cpu_gauge.display_percent())
-        .label(Span::styled(
-            format!(" {:.1}% ", app.cpu_gauge.target * 100.0),
-            Style::new().fg(theme.main_fg).add_modifier(Modifier::BOLD),
-        ));
-    frame.render_widget(gauge, gauge_area);
-    y += gauge_h;
+    // CPU gauge (compact: single line percentage bar)
+    if gauge_h > 0 {
+        let gauge_area = Rect { y, height: gauge_h, ..inner };
+        let gauge = Gauge::default()
+            .gauge_style(Style::new().fg(theme.graph_cpu).bg(theme.bg))
+            .percent(app.cpu_gauge.display_percent())
+            .label(Span::styled(
+                format!(" {:.1}% ", app.cpu_gauge.target * 100.0),
+                Style::new().fg(theme.main_fg).add_modifier(Modifier::BOLD),
+            ));
+        frame.render_widget(gauge, gauge_area);
+        y += gauge_h;
+    }
 
-    // Per-core mini bars
+    // Per-core mini bars (compact)
     if cores_h > 0 {
         let cores = app.system.cpus();
         let per_line = (cores.len() + cores_h.saturating_sub(1) as usize) / cores_h.max(1) as usize;
@@ -252,31 +357,31 @@ fn render_cpu_box(frame: &mut Frame, area: Rect, app: &App) {
         for chunk in cores.chunks(per_line) {
             let spans: Vec<Span> = chunk.iter().map(|c| {
                 let pct = c.cpu_usage() as u16;
-                let bar = "█".repeat((pct / 10).clamp(0, 10) as usize);
-                let empty = "░".repeat(10usize.saturating_sub((pct / 10).clamp(0, 10) as usize));
+                let bar_w = ((area.width as usize / per_line).saturating_sub(6)).min(10).max(3);
+                let filled = (pct as usize * bar_w / 100).min(bar_w);
+                let empty = bar_w.saturating_sub(filled);
+                let bar = "█".repeat(filled) + "░".repeat(empty).as_str();
                 let name = c.name().replace("CPU ", "");
-                Span::styled(format!("{:>2} {}{} ", name, bar, empty), Style::new().fg(theme.graph_cpu))
+                Span::styled(format!("{:>2}{} ", name, bar), Style::new().fg(theme.graph_cpu))
             }).collect();
             lines.push(Line::from(spans));
         }
-        let core_area = Rect { y, height: lines.len().min(cores_h as usize) as u16, ..inner };
-        frame.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.bg)), core_area);
-        y += core_area.height;
+        if !lines.is_empty() {
+            let core_area = Rect { y, height: lines.len().min(cores_h as usize) as u16, ..inner };
+            frame.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.bg)), core_area);
+            y += core_area.height;
+        }
     }
 
-    // Sparkline graph (fill remaining)
-    if graph_h > 0 {
+    // Graph (fill remaining)
+    if graph_h > 0 && ih > 1 {
         let spark_data = app.cpu_history.as_u64_slice();
-        if !spark_data.is_empty() {
-            let spark_area = Rect { y, height: graph_h.min(inner.y + ih - y), ..inner };
-            let spark = Sparkline::default()
-                .block(Block::default().style(Style::new().bg(theme.bg)))
-                .style(Style::new().fg(theme.graph_cpu))
-                .data(&spark_data).max(100);
-            frame.render_widget(spark, spark_area);
+        if !spark_data.is_empty() && graph_h > 0 {
+            let graph_area = Rect { y, height: graph_h.min(inner.y + ih - y).max(1), ..inner };
+            let lines = widgets::block_graph(&spark_data, graph_area.height, theme.graph_cpu, 100);
+            frame.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.bg)), graph_area);
         } else {
-            // Fill with empty space to match background
-            let blank = Rect { y, height: graph_h.min(inner.y + ih - y), ..inner };
+            let blank = Rect { y, height: graph_h.min(inner.y + ih - y).max(1), ..inner };
             frame.render_widget(Block::default().style(Style::new().bg(theme.bg)), blank);
         }
     }
@@ -300,8 +405,8 @@ fn render_mem_box(frame: &mut Frame, area: Rect, app: &App) {
     let total_swap = app.system.total_swap();
     let used_swap = app.system.used_swap();
 
-    let gauge_h = 2u16;
-    let swap_h = if total_swap > 0 { 2u16 } else { 0u16 };
+    let gauge_h = 1u16;
+    let swap_h = if total_swap > 0 { 1u16 } else { 0u16 };
     let graph_h = ih.saturating_sub(gauge_h + swap_h).max(1);
 
     let mut y = inner.y;
@@ -331,15 +436,13 @@ fn render_mem_box(frame: &mut Frame, area: Rect, app: &App) {
         y += swap_h;
     }
 
-    // Sparkline
+    // Graph
     if graph_h > 0 {
         let spark_data = app.mem_history.as_u64_slice();
-        if !spark_data.is_empty() {
-            let spark = Sparkline::default()
-                .block(Block::default().style(Style::new().bg(theme.bg)))
-                .style(Style::new().fg(theme.graph_mem))
-                .data(&spark_data).max(100);
-            frame.render_widget(spark, Rect { y, height: graph_h, ..inner });
+        if !spark_data.is_empty() && graph_h > 0 {
+            let graph_area = Rect { y, height: graph_h.max(1), ..inner };
+            let lines = widgets::block_graph(&spark_data, graph_area.height, theme.graph_mem, 100);
+            frame.render_widget(Paragraph::new(lines).style(Style::new().bg(theme.bg)), graph_area);
         }
     }
 }
@@ -400,8 +503,8 @@ fn render_net_box(frame: &mut Frame, area: Rect, app: &App) {
     let ih = inner.height;
     if ih < 3 { return; }
 
-    let gauge_h = 2u16;
-    let tx_h = 2u16;
+    let gauge_h = 1u16;
+    let tx_h = 1u16;
     let info_h = 1u16;
     let total_content = gauge_h + tx_h + info_h;
     let remaining = ih.saturating_sub(total_content);
@@ -484,16 +587,27 @@ fn render_proc_box(frame: &mut Frame, area: Rect, app: &App) {
 
     let paused_label = if app.proc_paused { " ⏸" } else { "" };
     let follow_label = app.follow_pid.map(|_| " 📎").unwrap_or("");
+    let filter_label = if !app.filter_text.is_empty() {
+        format!(" \"{}\"", app.filter_text)
+    } else {
+        String::new()
+    };
+
+    let list_len = match app.proc_mode {
+        ProcMode::List => app.processes.len(),
+        ProcMode::Tree => app.proc_tree.len(),
+    };
 
     let title = format!(
-        "PROCESSES  [{} {}]{}{}  {}",
+        "PROCESSES [{}{}]{} {}{} {}",
         app.sort_mode.label(),
         if app.sort_asc { "↑" } else { "↓" },
+        match app.proc_mode { ProcMode::List => "", ProcMode::Tree => " 🌳" },
         paused_label, follow_label,
-        if app.filter_text.is_empty() {
-            format!("{}", app.processes.len())
+        if filter_label.is_empty() {
+            format!("{}", list_len)
         } else {
-            format!("\"{}\" {}", app.filter_text, app.processes.len())
+            format!("\"{}\" {}", app.filter_text, list_len)
         }
     );
 
@@ -502,7 +616,7 @@ fn render_proc_box(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(block, area);
 
     // Determine which list to show
-    let list: Vec<&ProcessInfo> = match app.proc_mode {
+    let list: Vec<&crate::app::ProcessInfo> = match app.proc_mode {
         ProcMode::List => app.processes.iter().collect(),
         ProcMode::Tree => app.proc_tree.iter().map(|(_, p)| p).collect(),
     };
@@ -522,6 +636,11 @@ fn render_proc_box(frame: &mut Frame, area: Rect, app: &App) {
 
     if start >= end { return; }
 
+    // Column widths
+    let pid_w = 7u16;
+    let name_w = inner.width.saturating_sub(pid_w + 7 + 7 + 1); // 7 for CPU%, 7 for MEM%, 1 for spaces
+    let name_w = name_w.max(4) as usize;
+
     let rows: Vec<Row> = list[start..end].iter().map(|info| {
         let total_mem = app.system.total_memory();
         let mem_pct = if total_mem > 0 { info.memory as f64 / total_mem as f64 * 100.0 } else { 0.0 };
@@ -533,17 +652,17 @@ fn render_proc_box(frame: &mut Frame, area: Rect, app: &App) {
         };
         let cpu_sty = cpu_gradient(info.cpu_usage, theme);
         let cells = vec![
-            Cell::from(Span::styled(format!("{}", info.pid), Style::new().fg(theme.inactive_fg))),
-            Cell::from(Span::styled(widgets::truncate(&name, inner.width.saturating_sub(24).max(4) as usize), Style::new().fg(theme.main_fg))),
-            Cell::from(Span::styled(format!("{:>5.1}", info.cpu_usage), cpu_sty)),
-            Cell::from(Span::styled(format!("{:>5.1}", mem_pct), Style::new().fg(theme.graph_mem))),
+            Cell::from(Span::styled(truncate_pid(info.pid, pid_w as usize), Style::new().fg(theme.inactive_fg))),
+            Cell::from(Span::styled(widgets::truncate(&name, name_w), Style::new().fg(theme.main_fg))),
+            Cell::from(Span::styled(format!("{:>6.1}", info.cpu_usage), cpu_sty)),
+            Cell::from(Span::styled(format!("{:>6.1}", mem_pct), Style::new().fg(theme.graph_mem))),
         ];
         Row::new(cells).height(1)
     }).collect();
 
     let table = Table::new(rows, vec![
-        Constraint::Length(8),
-        Constraint::Min(inner.width.saturating_sub(24).max(4)),
+        Constraint::Length(pid_w),
+        Constraint::Min(name_w as u16),
         Constraint::Length(7),
         Constraint::Length(7),
     ])
@@ -563,18 +682,33 @@ fn render_proc_box(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(table, inner, &mut state);
 }
 
+/// Format PID with truncation
+fn truncate_pid(pid: sysinfo::Pid, max: usize) -> String {
+    let s = format!("{}", pid);
+    if s.len() <= max {
+        format!("{:>width$}", s, width = max)
+    } else {
+        format!("…{}", &s[s.len() - max + 1..])
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // PROCESS DETAIL POPUP
 // ═══════════════════════════════════════════════════════════════════════════
 
-fn render_process_detail(frame: &mut Frame, area: Rect, app: &App, pid: sysinfo::Pid) {
+fn render_process_detail(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
+
+    // Find the pid from the current mode
+    let pid = match &app.mode {
+        AppMode::ProcessDetail(pid) => *pid,
+        _ => return,
+    };
+
     let info = app.processes.iter().find(|p| p.pid == pid);
 
-    frame.render_widget(Clear, area);
-
-    let pw = 50u16.min(area.width).max(30);
-    let ph = 16u16.min(area.height).max(8);
+    let pw = 52u16.min(area.width).max(32);
+    let ph = 18u16.min(area.height).max(8);
     let popup = Rect {
         x: area.width.saturating_sub(pw) / 2,
         y: area.height.saturating_sub(ph) / 2,
@@ -587,15 +721,21 @@ fn render_process_detail(frame: &mut Frame, area: Rect, app: &App, pid: sysinfo:
         .border_style(Style::new().fg(theme.title))
         .style(Style::new().bg(theme.bg));
     let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
 
     if let Some(p) = info {
+        let total_mem = app.system.total_memory();
+        let mem_pct = if total_mem > 0 { p.memory as f64 / total_mem as f64 * 100.0 } else { 0.0 };
+        let parent_info = p.parent.and_then(|pp| app.processes.iter().find(|cp| cp.pid == pp));
+        let parent_str = parent_info.map(|pp| pp.name.as_str()).unwrap_or("(none)");
+
         let lines = vec![
             Line::from(Span::styled(format!(" PID:       {}", p.pid), Style::new().fg(theme.main_fg))),
             Line::from(Span::styled(format!(" Name:      {}", p.name), Style::new().fg(theme.main_fg))),
+            Line::from(Span::styled(format!(" Parent:    {} ({})", parent_str, p.parent.map(|pp| format!("{}", pp)).unwrap_or_else(|| "-".into())), Style::new().fg(theme.inactive_fg))),
             Line::from(Span::styled(format!(" CPU:       {:.1}%", p.cpu_usage), Style::new().fg(theme.graph_cpu))),
-            Line::from(Span::styled(format!(" Memory:    {} ({:.1}%)", widgets::format_bytes(p.memory),
-                p.memory as f64 / app.system.total_memory() as f64 * 100.0), Style::new().fg(theme.graph_mem))),
+            Line::from(Span::styled(format!(" Memory:    {} ({:.1}%)", widgets::format_bytes(p.memory), mem_pct), Style::new().fg(theme.graph_mem))),
             Line::from(Span::styled(format!(" State:     {}", p.state), Style::new().fg(theme.inactive_fg))),
             Line::from(Span::styled(format!(" Cmd:       {}", widgets::truncate(&p.cmd, 40)), Style::new().fg(theme.inactive_fg))),
             Line::from(Span::styled("", Style::new().fg(theme.inactive_fg))),
@@ -616,10 +756,9 @@ fn render_process_detail(frame: &mut Frame, area: Rect, app: &App, pid: sysinfo:
 
 fn render_menu(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    frame.render_widget(Clear, area);
 
-    let pw = 48u16.min(area.width).max(30);
-    let ph = 20u16.min(area.height).max(10);
+    let pw = 50u16.min(area.width).max(30);
+    let ph = 24u16.min(area.height).max(10);
     let popup = Rect {
         x: area.width.saturating_sub(pw) / 2,
         y: area.height.saturating_sub(ph) / 2,
@@ -632,23 +771,43 @@ fn render_menu(frame: &mut Frame, area: Rect, app: &App) {
         .border_style(Style::new().fg(theme.title))
         .style(Style::new().bg(theme.bg));
     let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
 
     let current_preset = &app.presets[app.current_preset_idx];
     let preset_names: Vec<&str> = app.presets.iter().map(|p| p.name.as_str()).collect();
+    let themes_list = crate::theme::Theme::all();
 
     let mut items = vec![
         Line::from(Span::styled(" SETTINGS", Style::new().fg(theme.title).add_modifier(Modifier::BOLD))),
-        Line::from(vec![Span::styled("  [t] theme: ", Style::new().fg(theme.inactive_fg)), Span::styled(app.theme.name, Style::new().fg(theme.main_fg))]),
-        Line::from(vec![Span::styled("  [Tab] preset: ", Style::new().fg(theme.inactive_fg)), Span::styled(&current_preset.name, Style::new().fg(theme.main_fg))]),
-        Line::from(vec![Span::styled("  [Space] pause ", Style::new().fg(theme.inactive_fg)), Span::styled(if app.paused { "yes" } else { "no" }, Style::new().fg(theme.main_fg))]),
+        Line::from(vec![
+            Span::styled("  [t] theme: ", Style::new().fg(theme.inactive_fg)),
+            Span::styled(app.theme.name, Style::new().fg(theme.main_fg)),
+        ]),
+        Line::from(vec![
+            Span::styled("  [Tab] preset: ", Style::new().fg(theme.inactive_fg)),
+            Span::styled(&current_preset.name, Style::new().fg(theme.main_fg)),
+        ]),
+        Line::from(vec![
+            Span::styled("  [Space] pause: ", Style::new().fg(theme.inactive_fg)),
+            Span::styled(if app.paused { "yes" } else { "no" }, Style::new().fg(theme.main_fg)),
+        ]),
         Line::from(Span::styled("", Style::new().fg(theme.inactive_fg))),
-        Line::from(Span::styled(" LAYOUT", Style::new().fg(theme.title).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(" THEMES", Style::new().fg(theme.title).add_modifier(Modifier::BOLD))),
     ];
+    for th in &themes_list {
+        let marker = if th.name == app.theme.name { " ◉" } else { " ○" };
+        items.push(Line::from(vec![
+            Span::styled(format!("{}", marker), Style::new().fg(theme.main_fg)),
+            Span::styled(th.name, Style::new().fg(theme.main_fg)),
+        ]));
+    }
+    items.push(Line::from(Span::styled("", Style::new().fg(theme.inactive_fg))));
+    items.push(Line::from(Span::styled(" PRESETS", Style::new().fg(theme.title).add_modifier(Modifier::BOLD))));
     for p in &preset_names {
         let marker = if *p == current_preset.name { " ◉" } else { " ○" };
         items.push(Line::from(vec![
-            Span::styled(format!("  {}", marker), Style::new().fg(theme.main_fg)),
+            Span::styled(format!("{}", marker), Style::new().fg(theme.main_fg)),
             Span::styled(*p, Style::new().fg(theme.main_fg)),
         ]));
     }
@@ -670,17 +829,30 @@ fn render_bottom_bar(frame: &mut Frame, area: Rect, app: &App) {
         ("q", "quit"), ("↑↓", "sel"), ("s", "sort"), ("/", "search"),
         ("x", "kill"), ("S", "signal"), ("v", "detail"), ("w", "tree"),
         ("f", "follow"), ("p", "pause"), ("m", "menu"), ("t", "theme"),
-        ("1-6", "#"), ("Tab", "preset"),
+        ("Tab", "pst"),
     ];
 
-    let mut spans = vec![Span::styled(format!(" ☾ {}  ", uptime), Style::new().fg(theme.inactive_fg))];
+    let mut spans = vec![
+        Span::styled(format!(" {} ", uptime), Style::new().fg(theme.inactive_fg)),
+        Span::styled("│", Style::new().fg(theme.inactive_fg)),
+    ];
 
+    let mut line_len = uptime.len() as u16 + 2;
     for (key, desc) in &keys {
+        let seg_len = key.len() as u16 + desc.len() as u16 + 2;
+        if line_len + seg_len > area.width {
+            break;
+        }
         spans.push(Span::styled(format!(" {} ", key), Style::new().fg(theme.title).add_modifier(Modifier::BOLD)));
         spans.push(Span::styled(format!("{} ", desc), Style::new().fg(theme.inactive_fg)));
+        spans.push(Span::styled("│", Style::new().fg(theme.inactive_fg)));
+        line_len += seg_len + 1;
     }
 
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.bg)), area);
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(theme.bg)),
+        area,
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -699,7 +871,10 @@ fn cpu_gradient(cpu_usage: f32, theme: &Theme) -> Style {
 }
 
 fn color_to_rgb(c: Color) -> (u8, u8, u8) {
-    match c { Color::Rgb(r, g, b) => (r, g, b), _ => (255, 255, 255) }
+    match c {
+        Color::Rgb(r, g, b) => (r, g, b),
+        _ => (128, 128, 128), // default grey for non-RGB colors
+    }
 }
 
 fn lerp(a: f64, b: f64, t: f64) -> u8 {

@@ -1,0 +1,8 @@
+# bloom configuration file 🌸
+# Place at ~/.config/bloom/config.toml
+
+# Theme: pink | lavender | mint | sunset | cyber | monochrome
+theme = "pink"
+
+# Alternative name for theme (backward compat)
+# color_theme = "pink"
