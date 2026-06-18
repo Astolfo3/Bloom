@@ -1,0 +1,22 @@
+[package]
+name = "bloom"
+version = "1.0.0"
+edition = "2021"
+description = "🌸 bloom — a pastel-pink system monitor. btop++ reimagined, cuter."
+authors = ["astolfo <3"]
+license = "Apache-2.0"
+repository = "https://github.com/Astolfo3/Bloom"
+homepage = "https://github.com/Astolfo3/Bloom"
+readme = "README.md"
+keywords = ["system-monitor", "tui", "terminal", "btop", "pastel", "pink"]
+categories = ["command-line-utilities", "monitoring"]
+
+[dependencies]
+ratatui = "0.29"
+crossterm = "0.28"
+sysinfo = "0.33"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+chrono = "0.4"

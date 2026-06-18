@@ -1,0 +1,18 @@
+# rust
+target/
+Cargo.lock
+
+# editor
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+*.iml
+
+# os
+.DS_Store
+Thumbs.db
+
+# config (personal)
+.config/
