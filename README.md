@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Astolfo3/Bloom/main/.github/assets/bloom-banner.png" alt="bloom" width="600"/>
+  <img src=".github/assets/bloom-banner.png" alt="bloom" width="600"/>
 </p>
 
 <h1 align="center">🌸 bloom</h1>
