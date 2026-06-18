@@ -124,6 +124,27 @@ pub enum AppMode {
     Menu,
 }
 
+// ─── Layout Info (for mouse hit-testing) ─────────────────────────────────
+
+#[derive(Debug, Clone, Default)]
+pub struct LayoutInfo {
+    pub proc_table_y: u16,
+    pub proc_table_rows: usize,
+    pub panel_rects: Vec<PanelRect>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PanelRect {
+    pub id: PanelId,
+    pub rect: ratatui::layout::Rect,
+}
+
+impl Default for PanelRect {
+    fn default() -> Self {
+        Self { id: PanelId::Cpu, rect: ratatui::layout::Rect::default() }
+    }
+}
+
 // ─── Data structs ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -200,6 +221,9 @@ pub struct App {
     pub system: System,
     pub disks: Disks,
     pub networks: Networks,
+
+    // UI layout info (populated during render)
+    pub layout_info: LayoutInfo,
 
     // layout
     pub preset: Preset,
@@ -301,6 +325,8 @@ impl App {
             disks,
             networks,
 
+            layout_info: LayoutInfo::default(),
+
             preset: Preset::default_preset(),
             presets: vec![Preset::default_preset(), Preset::minimal(), Preset::full()],
             current_preset_idx: 0,
@@ -344,6 +370,7 @@ impl App {
 
         app.refresh();
         app
+    }
     }
 
     fn collect_disk_info(disks: &Disks) -> Vec<DiskInfo> {
@@ -391,6 +418,28 @@ impl App {
         // Disks
         self.disks.refresh(true);
         let new_stats = Self::collect_disk_info(&self.disks);
+        // Resize history if disk count changed
+        if new_stats.len() != self.disk_io_history.len() {
+            while self.disk_io_history.len() < new_stats.len() {
+                self.disk_io_history.push(History::new(60));
+            }
+            while self.disk_io_history.len() > new_stats.len() {
+                self.disk_io_history.pop();
+            }
+        }
+        // Resize prev vectors if needed
+        while self.prev_disk_read.len() < new_stats.len() {
+            self.prev_disk_read.push(0);
+        }
+        while self.prev_disk_read.len() > new_stats.len() {
+            self.prev_disk_read.pop();
+        }
+        while self.prev_disk_write.len() < new_stats.len() {
+            self.prev_disk_write.push(0);
+        }
+        while self.prev_disk_write.len() > new_stats.len() {
+            self.prev_disk_write.pop();
+        }
         // Calculate IO rates
         for (i, disk) in new_stats.iter().enumerate() {
             if i < self.disk_io_history.len() {
@@ -418,6 +467,26 @@ impl App {
 
         // Processes
         self.refresh_process_list();
+
+        // Follow PID: scroll to followed process
+        if let Some(follow_pid) = self.follow_pid {
+            match self.proc_mode {
+                ProcMode::List => {
+                    if let Some(idx) = self.processes.iter().position(|p| p.pid == follow_pid) {
+                        self.selected_idx = idx;
+                    } else {
+                        self.follow_pid = None; // process gone
+                    }
+                }
+                ProcMode::Tree => {
+                    if let Some(idx) = self.proc_tree.iter().position(|(_, p)| p.pid == follow_pid) {
+                        self.selected_idx = idx;
+                    } else {
+                        self.follow_pid = None;
+                    }
+                }
+            }
+        }
 
         // Uptime
         self.boot_info.uptime_secs = sysinfo::System::uptime();
@@ -564,14 +633,9 @@ impl App {
     }
 
     pub fn cycle_sort(&mut self) {
-        if self.sort_mode == SortMode::Cpu && !self.sort_asc {
-            self.sort_asc = true;
-        } else if self.sort_asc {
-            self.sort_asc = false;
-            self.sort_mode = self.sort_mode.next();
-        } else {
-            self.sort_mode = self.sort_mode.next();
-        }
+        self.sort_mode = self.sort_mode.next();
+        // Default direction: CPU, MEM, PID are desc; NAME is asc
+        self.sort_asc = matches!(self.sort_mode, SortMode::Name);
         self.refresh_process_list();
     }
 
@@ -708,8 +772,8 @@ impl App {
                 if let Event::Key(key) = event {
                     if key.kind == KeyEventKind::Press {
                         match key.code {
-                            KeyCode::Esc | KeyCode::Char('q') => self.mode = AppMode::Normal,
-                            KeyCode::Char('1') => { self.cycle_preset(); }
+                            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('m') => self.mode = AppMode::Normal,
+                            KeyCode::Tab => { self.cycle_preset(); }
                             KeyCode::Char('t') => {
                                 let themes = crate::theme::Theme::all();
                                 let idx = themes.iter().position(|t| t.name == self.theme.name).unwrap_or(0);
@@ -717,12 +781,6 @@ impl App {
                                 self.set_theme(themes[next].clone());
                             }
                             KeyCode::Char('r') => { self.paused = !self.paused; }
-                            KeyCode::Char('m') => {
-                                self.proc_mode = match self.proc_mode {
-                                    ProcMode::List => ProcMode::Tree,
-                                    ProcMode::Tree => ProcMode::List,
-                                };
-                            }
                             _ => {}
                         }
                     }
@@ -815,13 +873,11 @@ impl App {
                     Event::Mouse(mouse) => {
                         if mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Left) {
                             // Use layout info to map mouse Y to process row
-                            let proc_y = crate::ui::LAYOUT_INFO.with(|li| {
-                                let li = li.borrow();
-                                (li.proc_table_y, li.proc_table_rows)
-                            });
-                            if mouse.row >= proc_y.0 {
-                                let row = (mouse.row - proc_y.0).saturating_sub(1) as usize; // -1 for header
-                                if row < proc_y.1 { self.selected_idx = row; }
+                            let proc_y = self.layout_info.proc_table_y;
+                            let proc_rows = self.layout_info.proc_table_rows;
+                            if mouse.row >= proc_y {
+                                let row = (mouse.row - proc_y).saturating_sub(1) as usize; // -1 for table header
+                                if row < proc_rows { self.selected_idx = row; }
                             }
                         }
                     }
